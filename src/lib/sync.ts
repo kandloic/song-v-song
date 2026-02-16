@@ -7,7 +7,7 @@ import {
   addToPlaylist,
 } from "./spotify";
 import { getSyncState, setSyncState } from "./store";
-import { enrichSongMatchup } from "./ai-enrichment";
+import { enrichSongMatchups } from "./ai-enrichment";
 import { SongMatchup, SyncResult } from "./types";
 
 /** Callback to report progress during sync */
@@ -29,11 +29,6 @@ async function processMatchup(
 ): Promise<{ uris: string[]; errors: string[] }> {
   const uris: string[] = [];
   const errors: string[] = [];
-
-  // Enrich with AI before searching
-  onProgress(`  Enriching song data with AI...`);
-  matchup = await enrichSongMatchup(matchup);
-
   const label = `"${matchup.songA.title}" vs. "${matchup.songB.title}"`;
 
   // Search for Song A
@@ -184,15 +179,22 @@ export async function syncPlaylist(
       );
     }
 
-    // 5. Get a valid Spotify access token
+    // 5. Batch-enrich all matchups with AI in a single call
+    onProgress(
+      `Enriching ${matchups.length} matchup(s) with AI...`
+    );
+    const enrichedMatchups = await enrichSongMatchups(matchups);
+    onProgress("AI enrichment complete");
+
+    // 6. Get a valid Spotify access token
     onProgress("Authenticating with Spotify...");
     const accessToken = await getValidAccessToken();
 
-    // 6. Process each matchup and collect URIs
+    // 7. Process each matchup and collect URIs
     const allUris: string[] = [];
 
-    for (let i = 0; i < matchups.length; i++) {
-      const matchup = matchups[i];
+    for (let i = 0; i < enrichedMatchups.length; i++) {
+      const matchup = enrichedMatchups[i];
       const progress = `[${i + 1}/${matchups.length}]`;
       const label = `"${matchup.songA.title}" vs. "${matchup.songB.title}"`;
       onProgress(`${progress} Processing: ${label}`);
@@ -208,7 +210,7 @@ export async function syncPlaylist(
       result.newEpisodesProcessed++;
     }
 
-    // 7. Add all URIs to the playlist
+    // 8. Add all URIs to the playlist
     if (allUris.length > 0) {
       onProgress(`Adding ${allUris.length} items to playlist...`);
       console.log(`[sync] Adding ${allUris.length} URIs to playlist`);
@@ -217,7 +219,7 @@ export async function syncPlaylist(
       onProgress(`Added ${allUris.length} items to playlist!`);
     }
 
-    // 8. Update sync state — advance cursor to the last processed matchup's episode
+    // 9. Update sync state — advance cursor to the last processed matchup's episode
     const lastProcessedEp = matchups[matchups.length - 1].episode;
     await setSyncState({
       lastSyncedGuid: lastProcessedEp.guid,

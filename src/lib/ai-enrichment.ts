@@ -3,22 +3,31 @@ import { openai } from "@ai-sdk/openai";
 import { z } from "zod";
 import { SongMatchup } from "./types";
 
-const enrichedMatchupSchema = z.object({
+const enrichedItemSchema = z.object({
+  episodeTitle: z
+    .string()
+    .describe("The episode title, echoed back for correlation"),
   songA: z.object({
     title: z.string().describe("Corrected or confirmed song title"),
     artist: z.string().describe("Primary artist or band name"),
-    year: z.number().nullable().describe("Release year if known, null otherwise"),
+    year: z
+      .number()
+      .nullable()
+      .describe("Release year if known, null otherwise"),
   }),
   songB: z.object({
     title: z.string().describe("Corrected or confirmed song title"),
     artist: z.string().describe("Primary artist or band name"),
-    year: z.number().nullable().describe("Release year if known, null otherwise"),
+    year: z
+      .number()
+      .nullable()
+      .describe("Release year if known, null otherwise"),
   }),
 });
 
 const SYSTEM_PROMPT = `You are a music expert helping identify songs discussed on the "Song vs. Song" podcast. Each episode pits two well-known songs against each other.
 
-Given an episode title, description, and the two extracted song titles, identify the EXACT song and primary artist for each.
+You will receive a numbered list of episodes. For EACH episode, identify the EXACT song and primary artist for both songs.
 
 Use all available context clues:
 - Genre or era references in the description (e.g. "R&B mega-hits of the 2000s")
@@ -28,56 +37,95 @@ Use all available context clues:
 Important rules:
 - Return the canonical song title as it appears on the official release (e.g. "Yeah!" not "Yeah" or "YEAH RIGHT")
 - For the artist field, use the primary/most recognized artist (e.g. "Usher" not "Usher featuring Lil Jon & Ludacris")
-- Only include the release year if you are confident about it`;
+- Only include the release year if you are confident about it
+- Return results in the SAME ORDER as the input list
+- Echo back the episode title exactly as given for correlation`;
 
 /**
- * Uses AI to enrich a song matchup with artist names and release years.
- * Falls back to the original matchup data if the AI call fails.
+ * Uses AI to enrich a batch of song matchups with artist names and release years.
+ * Falls back to the original matchups if the AI call fails.
+ * Individual items that can't be correlated keep their regex-extracted data.
  */
-export async function enrichSongMatchup(
-  matchup: SongMatchup,
-): Promise<SongMatchup> {
+export async function enrichSongMatchups(
+  matchups: SongMatchup[],
+): Promise<SongMatchup[]> {
+  if (matchups.length === 0) return matchups;
+
   try {
+    const episodeEntries = matchups
+      .map((m, i) => {
+        const songAHint = m.songA.artist
+          ? ` (regex-extracted artist: ${m.songA.artist})`
+          : "";
+        const songBHint = m.songB.artist
+          ? ` (regex-extracted artist: ${m.songB.artist})`
+          : "";
+        return [
+          `--- Episode ${i + 1} ---`,
+          `Title: ${m.episode.title}`,
+          `Description: ${m.episode.description}`,
+          `  Song A: "${m.songA.title}"${songAHint}`,
+          `  Song B: "${m.songB.title}"${songBHint}`,
+        ].join("\n");
+      })
+      .join("\n\n");
+
     const userPrompt = [
-      `Episode title: ${matchup.episode.title}`,
-      `Episode description: ${matchup.episode.description}`,
+      `Identify the correct artist (and release year if known) for each song in the following ${matchups.length} episode(s):`,
       ``,
-      `Extracted song titles:`,
-      `  Song A: "${matchup.songA.title}"${matchup.songA.artist ? ` (regex-extracted artist: ${matchup.songA.artist})` : ""}`,
-      `  Song B: "${matchup.songB.title}"${matchup.songB.artist ? ` (regex-extracted artist: ${matchup.songB.artist})` : ""}`,
-      ``,
-      `Identify the correct artist (and release year if known) for each song.`,
+      episodeEntries,
     ].join("\n");
 
     const { output } = await generateText({
       model: openai("gpt-4o-mini"),
-      output: Output.object({ schema: enrichedMatchupSchema }),
+      output: Output.array({ element: enrichedItemSchema }),
       system: SYSTEM_PROMPT,
       prompt: userPrompt,
     });
 
-    if (!output) {
-      console.warn("[ai-enrichment] Model returned no structured output");
-      return matchup;
+    if (!output || output.length === 0) {
+      console.warn(
+        "[ai-enrichment] Model returned no structured output, using regex data",
+      );
+      return matchups;
     }
 
-    const object = output;
+    // Build a lookup by episode title for correlation
+    type EnrichedItem = z.infer<typeof enrichedItemSchema>;
+    const enrichedByTitle = new Map<string, EnrichedItem>();
+    for (const item of output as EnrichedItem[]) {
+      enrichedByTitle.set(item.episodeTitle, item);
+    }
 
-    return {
-      episode: matchup.episode,
-      songA: {
-        title: object.songA.title,
-        artist: object.songA.artist,
-        year: object.songA.year ?? undefined,
-      },
-      songB: {
-        title: object.songB.title,
-        artist: object.songB.artist,
-        year: object.songB.year ?? undefined,
-      },
-    };
+    // Map results back, falling back to original data for any missing items
+    return matchups.map((matchup) => {
+      const enriched = enrichedByTitle.get(matchup.episode.title);
+      if (!enriched) {
+        console.warn(
+          `[ai-enrichment] No AI result for "${matchup.episode.title}", using regex data`,
+        );
+        return matchup;
+      }
+
+      return {
+        episode: matchup.episode,
+        songA: {
+          title: enriched.songA.title,
+          artist: enriched.songA.artist,
+          year: enriched.songA.year ?? undefined,
+        },
+        songB: {
+          title: enriched.songB.title,
+          artist: enriched.songB.artist,
+          year: enriched.songB.year ?? undefined,
+        },
+      };
+    });
   } catch (err) {
-    console.warn("[ai-enrichment] Failed, using regex-extracted data:", err);
-    return matchup;
+    console.warn(
+      "[ai-enrichment] Batch failed, using regex-extracted data:",
+      err,
+    );
+    return matchups;
   }
 }
