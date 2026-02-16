@@ -7,6 +7,7 @@ import {
   addToPlaylist,
 } from "./spotify";
 import { getSyncState, setSyncState } from "./store";
+import { enrichSongMatchup } from "./ai-enrichment";
 import { SongMatchup, SyncResult } from "./types";
 
 /** Callback to report progress during sync */
@@ -28,6 +29,11 @@ async function processMatchup(
 ): Promise<{ uris: string[]; errors: string[] }> {
   const uris: string[] = [];
   const errors: string[] = [];
+
+  // Enrich with AI before searching
+  onProgress(`  Enriching song data with AI...`);
+  matchup = await enrichSongMatchup(matchup);
+
   const label = `"${matchup.songA.title}" vs. "${matchup.songB.title}"`;
 
   // Search for Song A
@@ -96,15 +102,25 @@ async function processMatchup(
   return { uris, errors };
 }
 
+/** Options for controlling sync behavior */
+export interface SyncOptions {
+  onProgress?: ProgressCallback;
+  /** Maximum number of matchup episodes to process. Omit for no limit. */
+  maxEpisodes?: number;
+}
+
 /**
  * Main sync function. Fetches RSS, finds new matchup episodes,
  * searches Spotify, and adds tracks to the playlist.
  *
  * Pass an onProgress callback to receive live status updates.
+ * Pass maxEpisodes to cap how many matchups are processed per run.
  */
 export async function syncPlaylist(
-  onProgress: ProgressCallback = noop
+  options: SyncOptions = {}
 ): Promise<SyncResult> {
+  const onProgress = options.onProgress ?? noop;
+  const maxEpisodes = options.maxEpisodes;
   const result: SyncResult = {
     newEpisodesProcessed: 0,
     tracksAdded: 0,
@@ -134,15 +150,15 @@ export async function syncPlaylist(
     }
 
     // 4. Parse only matchup episodes (skip bonus/special)
-    const matchups = parseMatchupEpisodes(newEpisodes);
+    const allMatchups = parseMatchupEpisodes(newEpisodes);
     onProgress(
-      `${matchups.length} matchup episodes found (${newEpisodes.length - matchups.length} bonus/special skipped)`
+      `${allMatchups.length} matchup episodes found (${newEpisodes.length - allMatchups.length} bonus/special skipped)`
     );
     console.log(
-      `[sync] ${matchups.length} matchups, ${newEpisodes.length - matchups.length} skipped`
+      `[sync] ${allMatchups.length} matchups, ${newEpisodes.length - allMatchups.length} skipped`
     );
 
-    if (matchups.length === 0) {
+    if (allMatchups.length === 0) {
       const lastEp = newEpisodes[newEpisodes.length - 1];
       await setSyncState({
         ...syncState,
@@ -151,6 +167,21 @@ export async function syncPlaylist(
       });
       onProgress("No new matchup episodes to process");
       return result;
+    }
+
+    // Apply episode cap if set
+    const matchups =
+      maxEpisodes && maxEpisodes < allMatchups.length
+        ? allMatchups.slice(0, maxEpisodes)
+        : allMatchups;
+
+    if (maxEpisodes && maxEpisodes < allMatchups.length) {
+      onProgress(
+        `Capped to ${maxEpisodes} of ${allMatchups.length} matchup episodes`
+      );
+      console.log(
+        `[sync] Capped to ${maxEpisodes} of ${allMatchups.length} matchups`
+      );
     }
 
     // 5. Get a valid Spotify access token
@@ -186,10 +217,10 @@ export async function syncPlaylist(
       onProgress(`Added ${allUris.length} items to playlist!`);
     }
 
-    // 8. Update sync state
-    const lastEp = newEpisodes[newEpisodes.length - 1];
+    // 8. Update sync state — advance cursor to the last processed matchup's episode
+    const lastProcessedEp = matchups[matchups.length - 1].episode;
     await setSyncState({
-      lastSyncedGuid: lastEp.guid,
+      lastSyncedGuid: lastProcessedEp.guid,
       lastSyncedAt: new Date().toISOString(),
       totalEpisodesSynced:
         syncState.totalEpisodesSynced + result.newEpisodesProcessed,

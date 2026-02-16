@@ -1,11 +1,19 @@
+import { NextRequest } from "next/server";
 import { syncPlaylist } from "@/lib/sync";
 
 /**
  * Manual sync trigger endpoint.
  * Streams progress updates as Server-Sent Events so the UI
  * can show real-time feedback.
+ *
+ * Query params:
+ *   maxEpisodes - optional cap on how many matchup episodes to process
  */
-export async function POST() {
+export async function POST(request: NextRequest) {
+  const { searchParams } = request.nextUrl;
+  const maxEpisodesParam = searchParams.get("maxEpisodes");
+  const maxEpisodes = maxEpisodesParam ? parseInt(maxEpisodesParam, 10) : undefined;
+
   const encoder = new TextEncoder();
 
   const stream = new ReadableStream({
@@ -17,8 +25,11 @@ export async function POST() {
       }
 
       try {
-        const result = await syncPlaylist((message) => {
-          sendEvent({ type: "progress", message });
+        const result = await syncPlaylist({
+          onProgress: (message) => {
+            sendEvent({ type: "progress", message });
+          },
+          maxEpisodes,
         });
 
         sendEvent({ type: "done", ...result, success: true });

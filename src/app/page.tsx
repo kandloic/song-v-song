@@ -26,6 +26,7 @@ export default function Home() {
   const [syncing, setSyncing] = useState(false);
   const [syncResult, setSyncResult] = useState<SyncResult | null>(null);
   const [progressLog, setProgressLog] = useState<string[]>([]);
+  const [maxEpisodes, setMaxEpisodes] = useState<string>("");
   const logEndRef = useRef<HTMLDivElement>(null);
 
   const fetchStatus = useCallback(async () => {
@@ -55,7 +56,8 @@ export default function Home() {
     setProgressLog([]);
 
     try {
-      const res = await fetch("/api/sync", { method: "POST" });
+      const params = maxEpisodes ? `?maxEpisodes=${maxEpisodes}` : "";
+      const res = await fetch(`/api/sync${params}`, { method: "POST" });
 
       if (!res.body) {
         throw new Error("No response body");
@@ -204,13 +206,33 @@ export default function Home() {
                 <h2 className="mb-4 text-sm font-semibold uppercase tracking-wider text-neutral-500">
                   Manual Sync
                 </h2>
-                <button
-                  onClick={handleSync}
-                  disabled={syncing}
-                  className="rounded-lg bg-white px-5 py-2.5 text-sm font-semibold text-black transition-colors hover:bg-neutral-200 disabled:cursor-not-allowed disabled:opacity-50"
-                >
-                  {syncing ? "Syncing..." : "Sync Now"}
-                </button>
+                <div className="flex items-center gap-3">
+                  <button
+                    onClick={handleSync}
+                    disabled={syncing}
+                    className="rounded-lg bg-white px-5 py-2.5 text-sm font-semibold text-black transition-colors hover:bg-neutral-200 disabled:cursor-not-allowed disabled:opacity-50"
+                  >
+                    {syncing ? "Syncing..." : "Sync Now"}
+                  </button>
+                  <div className="flex items-center gap-2">
+                    <label
+                      htmlFor="maxEpisodes"
+                      className="text-xs text-neutral-500"
+                    >
+                      Limit
+                    </label>
+                    <input
+                      id="maxEpisodes"
+                      type="number"
+                      min="1"
+                      placeholder="All"
+                      value={maxEpisodes}
+                      onChange={(e) => setMaxEpisodes(e.target.value)}
+                      disabled={syncing}
+                      className="w-20 rounded-lg border border-neutral-700 bg-neutral-800 px-3 py-2 text-sm text-white placeholder-neutral-600 focus:border-neutral-500 focus:outline-none disabled:opacity-50"
+                    />
+                  </div>
+                </div>
 
                 {/* Live progress log */}
                 {progressLog.length > 0 && (

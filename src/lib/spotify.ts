@@ -185,6 +185,9 @@ export async function searchTrack(
   if (song.artist) {
     query += ` artist:"${song.artist}"`;
   }
+  if (song.year) {
+    query += ` year:${song.year}`;
+  }
 
   const params = new URLSearchParams({
     q: query,

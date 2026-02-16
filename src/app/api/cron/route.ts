@@ -15,7 +15,7 @@ export async function GET(request: NextRequest) {
   }
 
   try {
-    const result = await syncPlaylist();
+    const result = await syncPlaylist({});
 
     return NextResponse.json({
       success: true,

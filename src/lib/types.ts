@@ -11,6 +11,7 @@ export interface RSSEpisode {
 export interface SongInfo {
   title: string;
   artist?: string;
+  year?: number;
 }
 
 /** A parsed "vs." episode with both songs identified */
