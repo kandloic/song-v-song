@@ -1,8 +1,9 @@
 import { Redis } from "@upstash/redis";
-import { SpotifyTokens, SyncState } from "./types";
+import { SongInfo, SpotifyTokens, SyncState } from "./types";
 
 const TOKENS_KEY = "spotify_tokens";
 const SYNC_STATE_KEY = "sync_state";
+const ENRICHMENT_PREFIX = "enrichment:";
 
 function getRedis(): Redis {
   return new Redis({
@@ -50,4 +51,50 @@ export async function getSyncState(): Promise<SyncState> {
 export async function setSyncState(state: SyncState): Promise<void> {
   const redis = getRedis();
   await redis.set(SYNC_STATE_KEY, state);
+}
+
+// ---------------------------------------------------------------------------
+// AI enrichment cache
+// ---------------------------------------------------------------------------
+
+export interface CachedEnrichment {
+  songA: SongInfo;
+  songB: SongInfo;
+}
+
+export async function getCachedEnrichment(
+  episodeGuid: string
+): Promise<CachedEnrichment | null> {
+  const redis = getRedis();
+  const data = await redis.get<CachedEnrichment>(
+    `${ENRICHMENT_PREFIX}${episodeGuid}`
+  );
+  return data ?? null;
+}
+
+export async function setCachedEnrichment(
+  episodeGuid: string,
+  data: CachedEnrichment
+): Promise<void> {
+  const redis = getRedis();
+  await redis.set(`${ENRICHMENT_PREFIX}${episodeGuid}`, data);
+}
+
+export async function getCachedEnrichments(
+  episodeGuids: string[]
+): Promise<Map<string, CachedEnrichment>> {
+  if (episodeGuids.length === 0) return new Map();
+
+  const redis = getRedis();
+  const keys = episodeGuids.map((guid) => `${ENRICHMENT_PREFIX}${guid}`);
+  const values = await redis.mget<(CachedEnrichment | null)[]>(...keys);
+
+  const results = new Map<string, CachedEnrichment>();
+  for (let i = 0; i < episodeGuids.length; i++) {
+    const val = values[i];
+    if (val) {
+      results.set(episodeGuids[i], val);
+    }
+  }
+  return results;
 }

@@ -6,6 +6,7 @@ import {
   searchPodcastEpisode,
   addToPlaylist,
 } from "./spotify";
+
 import { getSyncState, setSyncState } from "./store";
 import { enrichSongMatchups } from "./ai-enrichment";
 import { SongMatchup, SyncResult } from "./types";
@@ -24,7 +25,6 @@ const noop: ProgressCallback = () => {};
  */
 async function processMatchup(
   matchup: SongMatchup,
-  accessToken: string,
   onProgress: ProgressCallback
 ): Promise<{ uris: string[]; errors: string[] }> {
   const uris: string[] = [];
@@ -37,7 +37,7 @@ async function processMatchup(
       ? `${matchup.songA.title} by ${matchup.songA.artist}`
       : matchup.songA.title;
     onProgress(`  Searching: ${query}`);
-    const songAUri = await searchTrack(matchup.songA, accessToken);
+    const songAUri = await searchTrack(matchup.songA);
     if (songAUri) {
       uris.push(songAUri);
       onProgress(`  Found: ${query}`);
@@ -58,7 +58,7 @@ async function processMatchup(
       ? `${matchup.songB.title} by ${matchup.songB.artist}`
       : matchup.songB.title;
     onProgress(`  Searching: ${query}`);
-    const songBUri = await searchTrack(matchup.songB, accessToken);
+    const songBUri = await searchTrack(matchup.songB);
     if (songBUri) {
       uris.push(songBUri);
       onProgress(`  Found: ${query}`);
@@ -77,8 +77,7 @@ async function processMatchup(
   try {
     onProgress(`  Searching podcast episode: ${label}`);
     const episodeUri = await searchPodcastEpisode(
-      matchup.episode.title,
-      accessToken
+      matchup.episode.title
     );
     if (episodeUri) {
       uris.push(episodeUri);
@@ -183,12 +182,12 @@ export async function syncPlaylist(
     onProgress(
       `Enriching ${matchups.length} matchup(s) with AI...`
     );
-    const enrichedMatchups = await enrichSongMatchups(matchups);
+    const enrichedMatchups = await enrichSongMatchups(matchups, onProgress);
     onProgress("AI enrichment complete");
 
-    // 6. Get a valid Spotify access token
+    // 6. Verify Spotify auth is available before starting
     onProgress("Authenticating with Spotify...");
-    const accessToken = await getValidAccessToken();
+    await getValidAccessToken();
 
     // 7. Process each matchup and collect URIs
     const allUris: string[] = [];
@@ -202,7 +201,6 @@ export async function syncPlaylist(
 
       const { uris, errors } = await processMatchup(
         matchup,
-        accessToken,
         onProgress
       );
       allUris.push(...uris);
@@ -214,7 +212,7 @@ export async function syncPlaylist(
     if (allUris.length > 0) {
       onProgress(`Adding ${allUris.length} items to playlist...`);
       console.log(`[sync] Adding ${allUris.length} URIs to playlist`);
-      await addToPlaylist(allUris, accessToken);
+      await addToPlaylist(allUris);
       result.tracksAdded = allUris.length;
       onProgress(`Added ${allUris.length} items to playlist!`);
     }

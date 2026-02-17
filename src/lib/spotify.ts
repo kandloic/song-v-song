@@ -114,7 +114,10 @@ async function refreshAccessToken(
   return tokens;
 }
 
-/** Gets a valid access token, refreshing if needed. */
+/**
+ * Gets a valid access token, refreshing if needed.
+ * Exported so callers can verify auth is available before starting long operations.
+ */
 export async function getValidAccessToken(): Promise<string> {
   const tokens = await getTokens();
   if (!tokens) {
@@ -130,17 +133,40 @@ export async function getValidAccessToken(): Promise<string> {
   return tokens.accessToken;
 }
 
+/**
+ * Force-refreshes the access token regardless of expiry.
+ * Used to recover from unexpected 401 responses.
+ */
+async function forceRefreshToken(): Promise<string> {
+  const tokens = await getTokens();
+  if (!tokens) {
+    throw new Error("No Spotify tokens found. Please authenticate first.");
+  }
+  const refreshed = await refreshAccessToken(tokens.refreshToken);
+  return refreshed.accessToken;
+}
+
 // ---------------------------------------------------------------------------
-// Spotify API helpers
+// Spotify API helpers (self-managing auth with auto-retry on 401)
 // ---------------------------------------------------------------------------
 
 async function spotifyGet(
-  path: string,
-  accessToken: string
+  path: string
 ): Promise<Record<string, unknown>> {
-  const res = await fetch(`${SPOTIFY_API}${path}`, {
+  let accessToken = await getValidAccessToken();
+
+  let res = await fetch(`${SPOTIFY_API}${path}`, {
     headers: { Authorization: `Bearer ${accessToken}` },
   });
+
+  // Auto-retry once on 401 with a fresh token
+  if (res.status === 401) {
+    accessToken = await forceRefreshToken();
+    res = await fetch(`${SPOTIFY_API}${path}`, {
+      headers: { Authorization: `Bearer ${accessToken}` },
+    });
+  }
+
   if (!res.ok) {
     const text = await res.text();
     throw new Error(`Spotify GET ${path} failed: ${res.status} ${text}`);
@@ -150,10 +176,11 @@ async function spotifyGet(
 
 async function spotifyPost(
   path: string,
-  accessToken: string,
   body: unknown
 ): Promise<Record<string, unknown>> {
-  const res = await fetch(`${SPOTIFY_API}${path}`, {
+  let accessToken = await getValidAccessToken();
+
+  let res = await fetch(`${SPOTIFY_API}${path}`, {
     method: "POST",
     headers: {
       Authorization: `Bearer ${accessToken}`,
@@ -161,6 +188,20 @@ async function spotifyPost(
     },
     body: JSON.stringify(body),
   });
+
+  // Auto-retry once on 401 with a fresh token
+  if (res.status === 401) {
+    accessToken = await forceRefreshToken();
+    res = await fetch(`${SPOTIFY_API}${path}`, {
+      method: "POST",
+      headers: {
+        Authorization: `Bearer ${accessToken}`,
+        "Content-Type": "application/json",
+      },
+      body: JSON.stringify(body),
+    });
+  }
+
   if (!res.ok) {
     const text = await res.text();
     throw new Error(`Spotify POST ${path} failed: ${res.status} ${text}`);
@@ -177,8 +218,7 @@ async function spotifyPost(
  * Returns the track URI or null if not found.
  */
 export async function searchTrack(
-  song: SongInfo,
-  accessToken: string
+  song: SongInfo
 ): Promise<string | null> {
   // Build search query
   let query = `track:"${song.title}"`;
@@ -195,7 +235,7 @@ export async function searchTrack(
     limit: "5",
   });
 
-  const data = await spotifyGet(`/search?${params.toString()}`, accessToken);
+  const data = await spotifyGet(`/search?${params.toString()}`);
 
   // eslint-disable-next-line @typescript-eslint/no-explicit-any
   const tracks = (data as any)?.tracks?.items;
@@ -208,8 +248,7 @@ export async function searchTrack(
         limit: "5",
       });
       const fallbackData = await spotifyGet(
-        `/search?${fallbackParams.toString()}`,
-        accessToken
+        `/search?${fallbackParams.toString()}`
       );
       // eslint-disable-next-line @typescript-eslint/no-explicit-any
       const fallbackTracks = (fallbackData as any)?.tracks?.items;
@@ -232,8 +271,7 @@ export async function searchTrack(
  * Returns the episode URI or null if not found.
  */
 export async function searchPodcastEpisode(
-  episodeTitle: string,
-  accessToken: string
+  episodeTitle: string
 ): Promise<string | null> {
   const params = new URLSearchParams({
     q: `${SONG_VS_SONG_SHOW_NAME} ${episodeTitle}`,
@@ -241,7 +279,7 @@ export async function searchPodcastEpisode(
     limit: "5",
   });
 
-  const data = await spotifyGet(`/search?${params.toString()}`, accessToken);
+  const data = await spotifyGet(`/search?${params.toString()}`);
 
   // eslint-disable-next-line @typescript-eslint/no-explicit-any
   const episodes = (data as any)?.episodes?.items;
@@ -270,9 +308,7 @@ export async function searchPodcastEpisode(
 /**
  * Gets the current track/episode URIs in the playlist.
  */
-export async function getPlaylistItems(
-  accessToken: string
-): Promise<string[]> {
+export async function getPlaylistItems(): Promise<string[]> {
   const playlistId = getPlaylistId();
   const uris: string[] = [];
   let offset = 0;
@@ -288,8 +324,7 @@ export async function getPlaylistItems(
     });
 
     const data = await spotifyGet(
-      `/playlists/${playlistId}/tracks?${params.toString()}`,
-      accessToken
+      `/playlists/${playlistId}/tracks?${params.toString()}`
     );
 
     // eslint-disable-next-line @typescript-eslint/no-explicit-any
@@ -315,15 +350,14 @@ export async function getPlaylistItems(
  * Spotify allows max 100 URIs per request, so we batch.
  */
 export async function addToPlaylist(
-  uris: string[],
-  accessToken: string
+  uris: string[]
 ): Promise<void> {
   const playlistId = getPlaylistId();
   const batchSize = 100;
 
   for (let i = 0; i < uris.length; i += batchSize) {
     const batch = uris.slice(i, i + batchSize);
-    await spotifyPost(`/playlists/${playlistId}/tracks`, accessToken, {
+    await spotifyPost(`/playlists/${playlistId}/tracks`, {
       uris: batch,
     });
   }
